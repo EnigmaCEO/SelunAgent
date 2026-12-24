@@ -1,6 +1,6 @@
 # PayPal integration
 
-Status: live on the `selunagent` Fly app, checked on 2026-12-24. No live payment has completed yet. It was validated in PayPal's sandbox on `selunagent-staging`, with real webhooks. The code is in `backend/src/assistant/paypal-commerce.service.ts` and `paypal-client.ts`. See "Open items" for what's left.
+Status: live on the `selunagent` Fly app, checked on 2026-12-24. One live report purchase has completed. Refunds and subscriptions are only tested in PayPal's sandbox, on a staging app that has since been removed. The code is in `backend/src/assistant/paypal-commerce.service.ts` and `paypal-client.ts`. See "Open items" for what's left.
 
 ## What's sold
 
@@ -83,33 +83,13 @@ Checked on 2026-12-24.
 | Mode | `PAYPAL_ENV=live`. The credentials are accepted by live PayPal and rejected by the sandbox |
 | Return URL | `https://selun.sagitta.systems` |
 | Webhook URL | `https://selunagent.fly.dev/assistant/paypal/webhook`. Its ID matches `PAYPAL_WEBHOOK_ID` |
-| Webhook events | 67, including all 23 listed under "Staging". The three `CUSTOMER.DISPUTE` events were added on 2026-12-24 |
+| Webhook events | 67, including all 23 listed below. The three `CUSTOMER.DISPUTE` events were added on 2026-12-24 |
 | Prices | Defaults: $4.99 and $9.99 |
+| Frontend | Vercel project `selun-agent`, with `SELUN_BACKEND_URL=https://selunagent.fly.dev` |
 
-Never put sandbox credentials on this app, or live credentials on staging. Purchases and cached plan IDs share one state file and aren't separated by environment.
+Never put sandbox credentials on this app, or live credentials on a test app. Purchases and cached plan IDs share one state file and aren't separated by environment.
 
-## Staging
-
-| Setting | Value |
-|---|---|
-| App | `selunagent-staging`, one Machine in `sin` |
-| Config | `fly.staging.toml`, built with `.dockerignore.staging` so no local `backend/data` enters the image |
-| Volume | `selun_staging_data`, 1 GB, daily snapshots kept 14 days |
-| Webhook URL | `https://selunagent-staging.fly.dev/assistant/paypal/webhook` |
-| Payments | PayPal sandbox and Base Sepolia only |
-| Email | Mock provider, written to `/app/backend/data/outbox` |
-
-Deploy with:
-
-```bash
-flyctl deploy --config fly.staging.toml --app selunagent-staging --ignorefile .dockerignore.staging --ha=false
-```
-
-**Fly secrets:** `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, `PAYPAL_RETURN_BASE_URL`, `SELUN_REFERRAL_INTERNAL_TOKEN`, `SELUN_ADMIN_API_TOKEN`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `COINBASE_API_KEY`, `COINBASE_API_SECRET`, `COINBASE_WALLET_SECRET`, `COINMARKETCAP_API_KEY`, `BASE_SEPOLIA_RPC`, `USDC_CONTRACT_ADDRESS`.
-
-The signing and admin tokens are generated for staging only. It has no `RESEND_API_KEY`, `DATABASE_URL`, or `SCE_ADMIN_KEY`.
-
-**Frontend:** staging has no deployed frontend. Tests run a local production build on port 3001 with `SELUN_BACKEND_URL` set to the staging app and the staging `SELUN_REFERRAL_INTERNAL_TOKEN`. `PAYPAL_RETURN_BASE_URL` points at that build.
+`SELUN_BACKEND_URL` is one Vercel value shared by Production, Preview, and Development, so a purchase on a preview deployment is a real charge.
 
 **Registering a webhook:** `POST /v1/notifications/webhooks` with the URL and these 23 event types, then store the returned ID as `PAYPAL_WEBHOOK_ID`:
 
@@ -119,11 +99,28 @@ The signing and admin tokens are generated for staging only. It has no `RESEND_A
 - `BILLING.SUBSCRIPTION.CREATED`, `ACTIVATED`, `UPDATED`, `RE-ACTIVATED`, `SUSPENDED`, `CANCELLED`, `EXPIRED`, `PAYMENT.FAILED`
 - `CUSTOMER.DISPUTE.CREATED`, `UPDATED`, `RESOLVED`
 
-**Reading the evidence:** `flyctl logs` shows `[paypal-webhook]` lines. `flyctl ssh console -C "cat /app/backend/data/paypal-commerce.json"` shows the stored events and audit trail, and includes subscriber emails.
+**Reading the evidence:** `flyctl logs -a selunagent` shows `[paypal-webhook]` lines. `flyctl ssh console -a selunagent -C "cat /app/backend/data/paypal-commerce.json"` shows the stored events and audit trail, and includes subscriber emails.
+
+### No staging app
+
+`selunagent-staging`, which ran PayPal's sandbox and Base Sepolia, was removed on 2026-12-24 along with its data and config files. The config is in git history up to `7a538ba` (`fly.staging.toml`, `.dockerignore.staging`). A new test app needs its own volume, secrets, and sandbox webhook. Before removing a backend, check which one Vercel's `SELUN_BACKEND_URL` points to: the live site was still using staging, and its chat went down until that was changed.
+
+## First live purchase
+
+A $4.99 Bitcoin report, bought on 2026-12-24.
+
+| Step | Result |
+|---|---|
+| Capture | `COMPLETED` for $4.99, once. `CHECKOUT.ORDER.APPROVED` triggered it |
+| Fee | $0.66, leaving $4.33 |
+| Webhooks | `CHECKOUT.ORDER.APPROVED` and `PAYMENT.CAPTURE.COMPLETED`, each processed on the first attempt |
+| Report | Completed about 4 seconds after capture, on the first attempt |
+| Refund | Not tested. PayPal's site refused it because the balance didn't cover $4.99 |
+| PDF and email | Not checked |
 
 ## Verified event coverage
 
-Tested on 2026-11-06.
+Tested in PayPal's sandbox on 2026-11-06.
 
 | Event | How it was tested | Result |
 |---|---|---|
@@ -147,7 +144,7 @@ Tested on 2026-11-06.
 
 Simulator events pass signature verification, but they can't reference a real purchase. A signed simulator event can't change a record, because every event is matched to a local purchase or re-read from PayPal.
 
-Restart recovery on staging:
+Restart recovery, tested on the former staging app:
 
 - A Machine restart mid-run resumed on the same payment with no second capture.
 - A redeploy kept all records, and the PDF stayed byte-identical.
@@ -157,12 +154,13 @@ A sandbox buyer's dispute moves through `INQUIRY` and `CHARGEBACK` as `CUSTOMER.
 
 ## Open items
 
-1. **Remaining real lifecycle events:** a merchant win hasn't happened on a real purchase. PayPal's sandbox `adjudicate` call returned `ACTION_NOT_ALLOWED_IN_CURRENT_DISPUTE_STATE` at `INQUIRY` and `CHARGEBACK`, and a 422 evidence-type error after test evidence was submitted. Sandbox dispute `PP-R-UDN-10196723` is still under review, and its report is correctly held. Also unobserved: `PAYMENT.CAPTURE.REVERSED`, denied captures, and failed subscription payments. Of the codes in `applyDisputeOutcome`, only `RESOLVED_BUYER_FAVOUR` is confirmed against PayPal.
+1. **Remaining real lifecycle events:** a merchant win hasn't happened on a real purchase. PayPal's sandbox `adjudicate` call returned `ACTION_NOT_ALLOWED_IN_CURRENT_DISPUTE_STATE` at `INQUIRY` and `CHARGEBACK`, and a 422 evidence-type error after test evidence was submitted. Sandbox dispute `PP-R-UDN-10196723` was still under review when staging was removed, with its report correctly held. Also unobserved: `PAYMENT.CAPTURE.REVERSED`, denied captures, and failed subscription payments. Of the codes in `applyDisputeOutcome`, only `RESOLVED_BUYER_FAVOUR` is confirmed against PayPal.
 2. **Account recovery:** purchases are found through a token in the browser that started them, so a customer on another device has no way back in. Planned: passwordless access through a verified email, linked to PayPal purchase records.
 3. **Durable shared storage:** `paypal-commerce.json` only supports one Machine. Its purchases, subscriptions, plans, and events each map to one Postgres table, with unique keys on capture ID, sale ID, order ID, and event ID. Move it before scaling out.
-4. **First real purchase:** as of 2026-12-24 no live payment has completed. Buy one report, confirm delivery, refund it, and confirm access is revoked. Then do the same with a subscription, whose live plan is only created when the first customer subscribes.
+4. **Live refund and subscription:** neither has been tested with real money. Refund a live purchase and confirm access is revoked. Buy a subscription, whose live plan is only created when the first customer subscribes, then cancel it.
 5. **Admin visibility:** PayPal purchases aren't in the admin panel or usage emails. Failures do alert the admin.
 6. **Event retention:** stored events are never pruned. Add a retention rule before volume grows, keeping at least PayPal's three-day retry window.
-7. **Privacy and terms:** the subscriber's PayPal email is stored in plain text for delivery. Changes to the terms and privacy policy covering PayPal, subscriptions, and refunds were drafted on 2026-12-24. They need review and a frontend deploy.
+7. **Privacy and terms:** the subscriber's PayPal email is stored in plain text for delivery. The terms and privacy policy were updated for PayPal, subscriptions, and refunds on 2026-12-24.
 8. **Regulatory and PayPal review:** selling financial analysis for fiat, and PayPal's rules on crypto-related goods, need legal review.
 9. **Fee review:** PayPal generally keeps its fee on refunds, so an undelivered report costs money. Track the refund rate.
+10. **Refund balance:** refunds may fail when the PayPal balance is too low, as the first manual one did. A failed automatic refund alerts the admin and must be made by hand, while the terms promise automatic refunds. Keep enough in the balance to cover several.
