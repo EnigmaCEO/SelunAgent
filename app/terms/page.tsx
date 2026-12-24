@@ -25,7 +25,7 @@ export default function TermsPage() {
 
         <section className={styles.content}>
           <h1 className={styles.title}>Terms of Service</h1>
-          <p className={styles.subtitle}>Last updated: April 7, 2026</p>
+          <p className={styles.subtitle}>Last updated: December 24, 2026</p>
 
           <section className={styles.section}>
             <h2>Who operates Selun</h2>
@@ -107,12 +107,25 @@ export default function TermsPage() {
             <h2>Payments and refunds</h2>
             <p>
               Access to certain Selun capabilities requires payment before execution. Payments
-              are accepted via USDC on Base (through the x402 protocol) or by card via Stripe.
+              are accepted via USDC on Base (through the x402 protocol), by card via Stripe, or,
+              for reports bought in the Selun AI chat, via PayPal. The price is shown before you pay.
             </p>
             <p>
               <strong>Payments are non-refundable once the service has been consumed.</strong>{" "}
               This means: once an allocation has been executed, a report has been generated, or
               a synchronous endpoint has returned a result, the corresponding payment is final.
+            </p>
+            <p>
+              <strong>Undelivered reports are refunded automatically.</strong> This applies to
+              reports bought in the Selun AI chat with PayPal or a card, including subscription
+              reports. If a temporary provider problem delays your report, we keep trying for up
+              to 24 hours. If we still cannot produce it, we refund that payment in full to the
+              payment method you used. It can take a few days to appear.
+            </p>
+            <p>
+              If a payment is refunded or reversed in full, access to the report it paid for ends.
+              If you open a payment dispute, access to that report is on hold until the dispute
+              is resolved.
             </p>
             <p>
               If you believe you were charged incorrectly or a service failed to deliver a
@@ -121,6 +134,30 @@ export default function TermsPage() {
                 selun@sagitta.systems
               </a>{" "}
               with your decision ID or job ID and we will investigate.
+            </p>
+          </section>
+
+          <section className={styles.section}>
+            <h2>Subscriptions</h2>
+            <p>
+              The Monthly Intelligence Subscription provides one Comprehensive Intelligence Report
+              for each paid month. It <strong>renews automatically</strong> each month at the price
+              shown when you subscribe, charged through PayPal or to your card, until you cancel.
+            </p>
+            <p>
+              You can cancel at any time from your subscription in the Selun AI chat, using the
+              browser you subscribed in. If you pay with PayPal, you can also cancel in your PayPal
+              account. If you cannot reach your subscription, email{" "}
+              <a className={styles.emailLink} href="mailto:selun@sagitta.systems?subject=Selun%20Subscription">
+                selun@sagitta.systems
+              </a>
+              . Cancelling stops future charges. It does not refund months already paid, and reports
+              you have paid for stay available.
+            </p>
+            <p>
+              If none of your chosen assets can be scored in a renewal month, we ask you to choose
+              different ones. If you do not do so within 3 days and we still cannot score them, we
+              refund that month&apos;s payment in full.
             </p>
           </section>
 

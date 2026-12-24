@@ -25,7 +25,7 @@ export default function PrivacyPage() {
 
         <section className={styles.content}>
           <h1 className={styles.title}>Privacy Policy</h1>
-          <p className={styles.subtitle}>Last updated: April 7, 2026</p>
+          <p className={styles.subtitle}>Last updated: December 24, 2026</p>
 
           <section className={styles.section}>
             <h2>Overview</h2>
@@ -56,13 +56,18 @@ export default function PrivacyPage() {
               </li>
               <li>
                 <strong>Payment metadata.</strong> For card payments via Stripe: a payment intent
-                reference and confirmation status. For x402 payments: the on-chain transaction hash
+                reference and confirmation status. For PayPal payments: the PayPal order, payment,
+                and subscription references, your PayPal payer ID, the email address on your PayPal
+                account, and payment, refund, and dispute status. For x402 payments: the on-chain transaction hash
                 and the paying wallet address on Base. We do not store raw card numbers.
               </li>
               <li>
                 <strong>Email address.</strong> Optionally collected when you request email delivery
-                of your allocation result or report. Used only for that delivery. Not used for
-                marketing unless you separately opt in.
+                of your allocation result or report. If you subscribe, we receive the email address
+                you use with PayPal or at card checkout, and send your monthly reports and notices
+                about them to it. If you buy a single report with PayPal, we may suggest your PayPal
+                address when you ask us to email the report. Not used for marketing unless you
+                separately opt in.
               </li>
               <li>
                 <strong>Referral code.</strong> If you arrive or call the service with a referral
@@ -107,6 +112,13 @@ export default function PrivacyPage() {
               with a payment reference and status.
             </p>
             <p>
+              PayPal payments are approved on <strong>PayPal</strong>&apos;s own site. Selun never
+              receives your PayPal password, card, or bank details. PayPal provides us with the
+              payment references, payer ID, email address, and status described above. We keep them
+              with your purchase record to deliver reports, manage subscriptions, and handle refunds
+              and disputes.
+            </p>
+            <p>
               x402 payments are made in USDC on the Base network (eip155:8453) through the
               <strong> Coinbase CDP</strong> facilitator. Payment verification uses the on-chain
               transaction hash. We retain the transaction hash and paying wallet address as part
@@ -149,6 +161,7 @@ export default function PrivacyPage() {
             <p>The following third-party services are used in operating Selun:</p>
             <ul>
               <li><strong>Stripe</strong> — card payment processing</li>
+              <li><strong>PayPal</strong> — PayPal payment, subscription, refund, and dispute processing</li>
               <li><strong>Coinbase CDP</strong> — x402 payment facilitation on Base</li>
               <li><strong>WalletConnect</strong> — optional wallet connection for in-browser wallet flows</li>
               <li><strong>Vercel</strong> — hosting, CDN, and analytics</li>

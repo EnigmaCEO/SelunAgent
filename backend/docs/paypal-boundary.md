@@ -1,6 +1,6 @@
 # PayPal integration
 
-Status: validated in PayPal's sandbox on the `selunagent-staging` Fly app, with real webhooks. It isn't ready for live payments. The code is in `backend/src/assistant/paypal-commerce.service.ts` and `paypal-client.ts`. See "Before going live" for what's left.
+Status: live on the `selunagent` Fly app, checked on 2026-12-24. No live payment has completed yet. It was validated in PayPal's sandbox on `selunagent-staging`, with real webhooks. The code is in `backend/src/assistant/paypal-commerce.service.ts` and `paypal-client.ts`. See "Open items" for what's left.
 
 ## What's sold
 
@@ -24,7 +24,7 @@ PayPal products are offered only when `PAYPAL_ENV`, `PAYPAL_CLIENT_ID`, and `PAY
 ## One-time purchase
 
 1. The card's button calls `POST /assistant/actions/:id/checkout` with `method: "paypal"`. The server creates an order at its own price, and returns PayPal's approval URL and a purchase token.
-2. The customer approves on PayPal and returns to `/?paypal=return`.
+2. The customer approves on PayPal and returns to `/?checkout=return&purchase=<id>`.
 3. The browser sends the token to `POST /assistant/paypal/capture`. The server reads the order from PayPal, checks its amount, currency, and purchase reference, then captures it.
 4. Only a capture PayPal reports as `COMPLETED` starts the run. `PENDING` waits for a webhook or the next check.
 
@@ -72,6 +72,21 @@ Two behaviors depend on webhooks:
 
 - **A buyer who never returns:** `CHECKOUT.ORDER.APPROVED` captures the order on the server, so closing the browser after approving doesn't lose the sale.
 - **Only paid periods earn a report:** subscription activation and cancellation events never create one. Only a `COMPLETED` payment read from PayPal does.
+
+## Production
+
+Checked on 2026-12-24.
+
+| Setting | Value |
+|---|---|
+| App | `selunagent`, one Machine in `sin` |
+| Mode | `PAYPAL_ENV=live`. The credentials are accepted by live PayPal and rejected by the sandbox |
+| Return URL | `https://selun.sagitta.systems` |
+| Webhook URL | `https://selunagent.fly.dev/assistant/paypal/webhook`. Its ID matches `PAYPAL_WEBHOOK_ID` |
+| Webhook events | 67, including all 23 listed under "Staging". The three `CUSTOMER.DISPUTE` events were added on 2026-12-24 |
+| Prices | Defaults: $4.99 and $9.99 |
+
+Never put sandbox credentials on this app, or live credentials on staging. Purchases and cached plan IDs share one state file and aren't separated by environment.
 
 ## Staging
 
@@ -123,7 +138,7 @@ Tested on 2026-11-06.
 | `CUSTOMER.DISPUTE.CREATED`, `UPDATED` | Real, from a sandbox buyer's dispute | Report held, 403. The event arrived about 3 minutes after filing |
 | `CUSTOMER.DISPUTE.RESOLVED`, buyer wins | Real, after the merchant accepted the claim | `RESOLVED_BUYER_FAVOUR` with `SELLER_ISSUED_REFUND`. Access stayed revoked and the result was kept |
 | Purchase logged in as a PayPal buyer | Real | Captured and fulfilled |
-| `CUSTOMER.DISPUTE.RESOLVED`, merchant wins | PayPal's simulator and automated tests | Not reached on a real purchase. See "Before going live" |
+| `CUSTOMER.DISPUTE.RESOLVED`, merchant wins | PayPal's simulator and automated tests | Not reached on a real purchase. See "Open items" |
 | `PAYMENT.CAPTURE.REVERSED`, `DENIED` | PayPal's simulator | Same |
 | `BILLING.SUBSCRIPTION.PAYMENT.FAILED`, `PAYMENT.SALE.REVERSED` | PayPal's simulator | Same |
 | Forged requests | Real requests to the endpoint | 401, nothing stored |
@@ -140,14 +155,14 @@ Restart recovery on staging:
 
 A sandbox buyer's dispute moves through `INQUIRY` and `CHARGEBACK` as `CUSTOMER.DISPUTE.UPDATED` events. Access stays restricted throughout. When a merchant accepts a claim, `PAYMENT.CAPTURE.REFUNDED` arrives before `CUSTOMER.DISPUTE.RESOLVED`, so access is revoked first and the resolved event confirms it.
 
-## Before going live
+## Open items
 
 1. **Remaining real lifecycle events:** a merchant win hasn't happened on a real purchase. PayPal's sandbox `adjudicate` call returned `ACTION_NOT_ALLOWED_IN_CURRENT_DISPUTE_STATE` at `INQUIRY` and `CHARGEBACK`, and a 422 evidence-type error after test evidence was submitted. Sandbox dispute `PP-R-UDN-10196723` is still under review, and its report is correctly held. Also unobserved: `PAYMENT.CAPTURE.REVERSED`, denied captures, and failed subscription payments. Of the codes in `applyDisputeOutcome`, only `RESOLVED_BUYER_FAVOUR` is confirmed against PayPal.
 2. **Account recovery:** purchases are found through a token in the browser that started them, so a customer on another device has no way back in. Planned: passwordless access through a verified email, linked to PayPal purchase records.
 3. **Durable shared storage:** `paypal-commerce.json` only supports one Machine. Its purchases, subscriptions, plans, and events each map to one Postgres table, with unique keys on capture ID, sale ID, order ID, and event ID. Move it before scaling out.
-4. **Production configuration:** as of 2026-11-06, production (v107) serves Selun AI with `PAYPAL_ENV=sandbox`, and has no `PAYPAL_RETURN_BASE_URL` or `PAYPAL_WEBHOOK_ID`. The return URL therefore falls back to `http://localhost:3000`, and its webhook endpoint returns 503. Before PayPal is offered there, either remove the PayPal secrets, which stops offering it, or set live credentials, the return URL, and a registered webhook.
+4. **First real purchase:** as of 2026-12-24 no live payment has completed. Buy one report, confirm delivery, refund it, and confirm access is revoked. Then do the same with a subscription, whose live plan is only created when the first customer subscribes.
 5. **Admin visibility:** PayPal purchases aren't in the admin panel or usage emails. Failures do alert the admin.
 6. **Event retention:** stored events are never pruned. Add a retention rule before volume grows, keeping at least PayPal's three-day retry window.
-7. **Privacy and terms:** the subscriber's PayPal email is stored in plain text for delivery. Update the privacy policy and terms, including refund and subscription terms.
+7. **Privacy and terms:** the subscriber's PayPal email is stored in plain text for delivery. Changes to the terms and privacy policy covering PayPal, subscriptions, and refunds were drafted on 2026-12-24. They need review and a frontend deploy.
 8. **Regulatory and PayPal review:** selling financial analysis for fiat, and PayPal's rules on crypto-related goods, need legal review.
 9. **Fee review:** PayPal generally keeps its fee on refunds, so an undelivered report costs money. Track the refund rate.
