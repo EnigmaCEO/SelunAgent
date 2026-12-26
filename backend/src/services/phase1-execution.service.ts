@@ -5520,6 +5520,75 @@ function mergeUniverseTokens(
   for (const reason of token.profileMatchReasons) existing.profileMatchReasons.add(reason);
 }
 
+function isProviderFallbackId(id: string): boolean {
+  return /^(coinlore|coinpaprika|coinmarketcap)-/.test(id);
+}
+
+function normalizeCoinName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** Same ticker is not enough: unrelated coins share tickers, and pegged copies reuse the original's. */
+function isSameCoinFromAnotherProvider(left: Phase3UniverseToken, right: Phase3UniverseToken): boolean {
+  if (left.symbol !== right.symbol) return false;
+  const leftName = normalizeCoinName(left.name);
+  if (leftName && leftName === normalizeCoinName(right.name)) return true;
+  if (left.marketCapRank === null || right.marketCapRank === null) return false;
+  const low = Math.max(1, Math.min(left.marketCapRank, right.marketCapRank));
+  const high = Math.max(left.marketCapRank, right.marketCapRank);
+  if (high > low * 2) return false;
+  if (left.priceChangePct7d === null || right.priceChangePct7d === null) return true;
+  return Math.abs(left.priceChangePct7d - right.priceChangePct7d) <= 5;
+}
+
+/**
+ * Adds one provider's rows to the universe. Providers give the same coin different ids ("bitcoin", "coinlore-90"),
+ * so a row whose id is new is matched to a coin already listed by an earlier provider before it is added.
+ * Rows from the same provider are never matched to each other. Returns the number of coins merged by match.
+ */
+export function mergeProviderUniverseTokens(
+  base: Map<string, Phase3UniverseToken>,
+  rows: Phase3UniverseToken[],
+): number {
+  const unclaimed = new Map(base);
+  const unmatched: Phase3UniverseToken[] = [];
+  for (const row of rows) {
+    if (!base.has(row.coingeckoId)) {
+      unmatched.push(row);
+      continue;
+    }
+    unclaimed.delete(row.coingeckoId);
+    mergeUniverseTokens(base, row);
+  }
+
+  let matchedCount = 0;
+  const ranked = [...unmatched].sort((left, right) => getPhase3TokenRank(left) - getPhase3TokenRank(right));
+  const nameFirst = (row: Phase3UniverseToken, candidate: Phase3UniverseToken) =>
+    normalizeCoinName(row.name) === normalizeCoinName(candidate.name) ? 0 : 1;
+  for (const row of ranked) {
+    const match = [...unclaimed.values()]
+      .filter((candidate) => isSameCoinFromAnotherProvider(row, candidate))
+      .sort(
+        (left, right) =>
+          nameFirst(row, left) - nameFirst(row, right) || getPhase3TokenRank(left) - getPhase3TokenRank(right),
+      )[0];
+    if (!match) {
+      mergeUniverseTokens(base, row);
+      continue;
+    }
+    matchedCount += 1;
+    unclaimed.delete(match.coingeckoId);
+    if (isProviderFallbackId(match.coingeckoId) && !isProviderFallbackId(row.coingeckoId)) {
+      base.delete(match.coingeckoId);
+      match.coingeckoId = row.coingeckoId;
+      match.name = row.name;
+      base.set(match.coingeckoId, match);
+    }
+    mergeUniverseTokens(base, { ...row, coingeckoId: match.coingeckoId });
+  }
+  return matchedCount;
+}
+
 function getPhase3TokenRank(token: Phase3UniverseToken): number {
   return token.marketCapRank ?? Number.MAX_SAFE_INTEGER;
 }
@@ -6314,8 +6383,7 @@ async function collectPhase3TopVolumeTokens(
       }
 
       if (provider === "coinlore") {
-        const needed = Math.max(1, topTarget - merged.size);
-        const limit = Math.min(500, Math.max(topTarget, needed));
+        const limit = Math.min(500, topTarget + merged.size);
         const payload = await fetchJson<unknown>(
           `https://api.coinlore.net/api/tickers/?start=0&limit=${limit}`,
           toolCalls,
@@ -6324,9 +6392,8 @@ async function collectPhase3TopVolumeTokens(
         );
         const parsed = parseCoinLoreUniverseRows(payload, "top_volume_7_30d_proxy");
         const beforeSize = merged.size;
-        for (const token of parsed) {
-          mergeUniverseTokens(merged, token);
-        }
+        const matched = mergeProviderUniverseTokens(merged, parsed);
+        selectionRules.add(`phase3_same_coin_merged:${provider}:${matched}`);
         const providerAdded = merged.size - beforeSize;
         if (providerAdded > 0) {
           recordSourceOutcome("market_metrics", provider, true, Date.now() - startedAt);
@@ -6341,8 +6408,7 @@ async function collectPhase3TopVolumeTokens(
       }
 
       if (provider === "coinpaprika") {
-        const needed = Math.max(1, topTarget - merged.size);
-        const limit = Math.min(500, Math.max(topTarget, needed));
+        const limit = Math.min(500, topTarget + merged.size);
         const payload = await fetchJson<unknown>(
           `https://api.coinpaprika.com/v1/tickers?quotes=USD&limit=${limit}`,
           toolCalls,
@@ -6351,9 +6417,8 @@ async function collectPhase3TopVolumeTokens(
         );
         const parsed = parseCoinPaprikaUniverseRows(payload, "top_volume_7_30d_proxy");
         const beforeSize = merged.size;
-        for (const token of parsed) {
-          mergeUniverseTokens(merged, token);
-        }
+        const matched = mergeProviderUniverseTokens(merged, parsed);
+        selectionRules.add(`phase3_same_coin_merged:${provider}:${matched}`);
         const providerAdded = merged.size - beforeSize;
         if (providerAdded > 0) {
           recordSourceOutcome("market_metrics", provider, true, Date.now() - startedAt);
@@ -6374,8 +6439,7 @@ async function collectPhase3TopVolumeTokens(
           selectionRules.add("phase3_top_volume_provider_skipped:coinmarketcap:api_key_missing");
           continue;
         }
-        const needed = Math.max(1, topTarget - merged.size);
-        const limit = Math.min(500, Math.max(topTarget, needed));
+        const limit = Math.min(500, topTarget + merged.size);
         const payload = await fetchJson<unknown>(
           `https://pro-api.coinmarketcap.com/v1/cryptocurrency/listings/latest?start=1&limit=${limit}&convert=USD&sort=volume_24h&sort_dir=desc`,
           toolCalls,
@@ -6387,9 +6451,8 @@ async function collectPhase3TopVolumeTokens(
         );
         const parsed = parseCoinMarketCapUniverseRows(payload, "top_volume_7_30d_proxy");
         const beforeSize = merged.size;
-        for (const token of parsed) {
-          mergeUniverseTokens(merged, token);
-        }
+        const matched = mergeProviderUniverseTokens(merged, parsed);
+        selectionRules.add(`phase3_same_coin_merged:${provider}:${matched}`);
         const providerAdded = merged.size - beforeSize;
         if (providerAdded > 0) {
           recordSourceOutcome("market_metrics", provider, true, Date.now() - startedAt);
@@ -8594,6 +8657,18 @@ function derivePhase5SelectionTargetForSegment(
   return baseTarget;
 }
 
+/** Enough coins for the non-stable part to fit under the single-asset limit. Stablecoins are exempt from that limit. */
+export function deriveSelectionTargetWithinLimit(
+  baseTarget: number,
+  riskTolerance: UserRiskTolerance,
+  constraints: { stablecoin_minimum: number; max_single_asset_exposure: number },
+  stablecoinCount: number,
+): number {
+  const cap = clamp(constraints.max_single_asset_exposure, 0.05, 1);
+  const coinShare = 1 - derivePhase6StablecoinTarget(riskTolerance, constraints.stablecoin_minimum);
+  return Math.max(baseTarget, stablecoinCount + Math.ceil(coinShare / cap - 1e-9));
+}
+
 function selectPhase5CandidatesWithStablecoinCap(
   shortlist: Phase5ScoredCandidate[],
   targetSelection: number,
@@ -8607,6 +8682,14 @@ function selectPhase5CandidatesWithStablecoinCap(
 } {
   const desiredCount = Math.min(shortlist.length, Math.max(0, targetSelection));
   const selectedIds = new Set<string>();
+  const selectedSymbols = new Set<string>();
+  const select = (candidate: Phase5ScoredCandidate): void => {
+    selectedIds.add(candidate.token.coingecko_id);
+    selectedSymbols.add(candidate.token.symbol.toUpperCase());
+  };
+  // One entry per ticker, so a coin listed twice can never be bought twice.
+  const isTaken = (candidate: Phase5ScoredCandidate): boolean =>
+    selectedIds.has(candidate.token.coingecko_id) || selectedSymbols.has(candidate.token.symbol.toUpperCase());
   let selectedStablecoinCount = 0;
   let cappedOutStablecoins = 0;
   const isStablecoinCandidate = (candidate: Phase5ScoredCandidate): boolean =>
@@ -8627,8 +8710,8 @@ function selectPhase5CandidatesWithStablecoinCap(
 
   for (const candidate of stablecoinCandidates) {
     if (selectedIds.size >= desiredCount) break;
-    if (!preferredStablecoinIds.has(candidate.token.coingecko_id)) continue;
-    selectedIds.add(candidate.token.coingecko_id);
+    if (!preferredStablecoinIds.has(candidate.token.coingecko_id) || isTaken(candidate)) continue;
+    select(candidate);
     selectedStablecoinCount += 1;
   }
 
@@ -8644,13 +8727,14 @@ function selectPhase5CandidatesWithStablecoinCap(
       );
     for (const candidate of reserveCandidates.slice(0, 2)) {
       if (selectedIds.size >= desiredCount) break;
-      if (selectedIds.has(candidate.token.coingecko_id)) continue;
-      selectedIds.add(candidate.token.coingecko_id);
+      if (isTaken(candidate)) continue;
+      select(candidate);
     }
   }
 
   for (const candidate of shortlist) {
     if (selectedIds.size >= desiredCount) break;
+    if (isTaken(candidate)) continue;
     const isStablecoin = isStablecoinCandidate(candidate);
     if (isStablecoin && !preferredStablecoinIds.has(candidate.token.coingecko_id)) {
       cappedOutStablecoins += 1;
@@ -8660,16 +8744,16 @@ function selectPhase5CandidatesWithStablecoinCap(
       cappedOutStablecoins += 1;
       continue;
     }
-    selectedIds.add(candidate.token.coingecko_id);
+    select(candidate);
     if (isStablecoin) selectedStablecoinCount += 1;
   }
 
   if (selectedIds.size < desiredCount) {
     for (const candidate of shortlist) {
       if (selectedIds.size >= desiredCount) break;
-      if (selectedIds.has(candidate.token.coingecko_id)) continue;
+      if (isTaken(candidate)) continue;
       if (isStablecoinCandidate(candidate)) continue;
-      selectedIds.add(candidate.token.coingecko_id);
+      select(candidate);
     }
   }
 
@@ -8686,6 +8770,10 @@ function deriveStablecoinBaseline(riskTolerance: UserRiskTolerance): number {
   if (riskTolerance === "Balanced") return 0.24;
   if (riskTolerance === "Growth") return 0.14;
   return 0.08;
+}
+
+function derivePhase6StablecoinTarget(riskTolerance: UserRiskTolerance, stablecoinMinimum: number): number {
+  return clamp(Math.max(stablecoinMinimum, deriveStablecoinBaseline(riskTolerance)), 0, 0.65);
 }
 
 function allocateProportionalWithCap(
@@ -8745,10 +8833,11 @@ function addProportionalWithCap(
   ids: string[],
   scoreById: Map<string, number>,
   amount: number,
-  capPerAsset: number,
+  cap: number | ((id: string) => number),
 ): number {
+  const capFor = typeof cap === "number" ? () => cap : cap;
   let remainingAmount = amount;
-  let activeIds = ids.filter((id) => (allocations.get(id) ?? 0) < capPerAsset - 1e-9);
+  let activeIds = ids.filter((id) => (allocations.get(id) ?? 0) < capFor(id) - 1e-9);
 
   while (remainingAmount > 1e-12 && activeIds.length > 0) {
     const scoreSum = activeIds.reduce((sum, id) => sum + Math.max(0.0001, scoreById.get(id) ?? 0.0001), 0);
@@ -8759,7 +8848,7 @@ function addProportionalWithCap(
       const score = Math.max(0.0001, scoreById.get(id) ?? 0.0001);
       const targetAdd = remainingAmount * (score / scoreSum);
       const current = allocations.get(id) ?? 0;
-      const room = Math.max(0, capPerAsset - current);
+      const room = Math.max(0, capFor(id) - current);
       const add = Math.min(room, targetAdd);
       if (add <= 0) continue;
       allocations.set(id, current + add);
@@ -8768,7 +8857,7 @@ function addProportionalWithCap(
 
     if (used <= 1e-12) break;
     remainingAmount -= used;
-    activeIds = activeIds.filter((id) => (allocations.get(id) ?? 0) < capPerAsset - 1e-9);
+    activeIds = activeIds.filter((id) => (allocations.get(id) ?? 0) < capFor(id) - 1e-9);
   }
 
   return remainingAmount;
@@ -8778,15 +8867,15 @@ function finalizeAllocationMap(
   allocations: Map<string, number>,
   ids: string[],
   scoreById: Map<string, number>,
-  capPerAsset: number,
+  capFor: (id: string) => number,
 ): void {
   let total = Array.from(allocations.values()).reduce((sum, value) => sum + value, 0);
   if (total < 1 - 1e-9) {
     const deficit = 1 - total;
-    const leftover = addProportionalWithCap(allocations, ids, scoreById, deficit, Math.max(capPerAsset, 1));
-    if (leftover > 1e-9 && ids.length > 0) {
-      const fallback = ids[0];
-      allocations.set(fallback, (allocations.get(fallback) ?? 0) + leftover);
+    const leftover = addProportionalWithCap(allocations, ids, scoreById, deficit, capFor);
+    // Only reached when no stablecoin can take the rest: go over the limit evenly rather than on one coin.
+    for (const id of leftover > 1e-9 ? ids : []) {
+      allocations.set(id, (allocations.get(id) ?? 0) + leftover / ids.length);
     }
   } else if (total > 1 + 1e-9) {
     const scale = 1 / total;
@@ -8913,7 +9002,7 @@ function deriveMemecoinStablecoinTarget(
   return clamp(adjustedTarget, isAggressiveShortTerm ? 0.08 : 0.1, isAggressiveShortTerm ? 0.22 : 0.3);
 }
 
-function buildPhase6Portfolio(
+export function buildPhase6Portfolio(
   candidates: Phase6AllocationCandidate[],
   constraints: Phase6Output["inputs"]["portfolio_constraints"],
   riskTolerance: UserRiskTolerance,
@@ -8968,7 +9057,15 @@ function buildPhase6Portfolio(
 
   const targetCount = Math.min(
     sorted.length,
-    Math.max(3, derivePhase5SelectionTargetForSegment(riskTolerance, portfolioSegment)),
+    Math.max(
+      3,
+      deriveSelectionTargetWithinLimit(
+        derivePhase5SelectionTargetForSegment(riskTolerance, portfolioSegment),
+        riskTolerance,
+        constraints,
+        PHASE5_MAX_SELECTED_STABLECOINS,
+      ),
+    ),
   );
   const selectedIds: string[] = [];
   const selectedIdSet = new Set<string>();
@@ -9060,7 +9157,7 @@ function buildPhase6Portfolio(
 
   let stablecoinTarget =
     selectedStableIds.length > 0
-      ? clamp(Math.max(constraints.stablecoin_minimum, deriveStablecoinBaseline(riskTolerance)), 0, 0.65)
+      ? derivePhase6StablecoinTarget(riskTolerance, constraints.stablecoin_minimum)
       : 0;
   if (portfolioSegment === "Memecoins" && stablecoinTarget > 0) {
     stablecoinTarget = deriveMemecoinStablecoinTarget(
@@ -9107,10 +9204,12 @@ function buildPhase6Portfolio(
   }
 
   const nonStableTotal = clamp(1 - stablecoinTarget, 0, 1);
-  const nonStableAllocations = allocateProportionalWithCap(selectedNonStableIds, scoreById, nonStableTotal, maxSingleCap);
-  for (const [id, value] of nonStableAllocations.entries()) {
-    allocations.set(id, (allocations.get(id) ?? 0) + value);
-  }
+  // The single-asset limit binds every coin except stablecoins, which take whatever the coins cannot hold.
+  const stableIdSet = new Set(selectedStableIds);
+  const capFor = (id: string): number => (stableIdSet.has(id) ? 1 : maxSingleCap);
+  for (const id of selectedNonStableIds) allocations.set(id, 0);
+  const unplaced = addProportionalWithCap(allocations, selectedNonStableIds, scoreById, nonStableTotal, maxSingleCap);
+  if (unplaced > 1e-9) addProportionalWithCap(allocations, selectedStableIds, scoreById, unplaced, 1);
 
   const highVolIds = selected
     .filter((candidate) => candidate.bucket === "high_volatility")
@@ -9128,14 +9227,11 @@ function buildPhase6Portfolio(
     const redistributionIds = selected
       .filter((candidate) => candidate.bucket !== "high_volatility")
       .map((candidate) => candidate.token.coingecko_id);
-    const leftover = addProportionalWithCap(allocations, redistributionIds, scoreById, released, Math.max(maxSingleCap, 1));
-    if (leftover > 1e-9 && selectedIds.length > 0) {
-      const fallbackId = selectedIds[0];
-      allocations.set(fallbackId, (allocations.get(fallbackId) ?? 0) + leftover);
-    }
+    // Anything left over is placed by finalizeAllocationMap.
+    addProportionalWithCap(allocations, redistributionIds, scoreById, released, capFor);
   }
 
-  finalizeAllocationMap(allocations, selectedIds, scoreById, maxSingleCap);
+  finalizeAllocationMap(allocations, selectedIds, scoreById, capFor);
 
   const allocationRows: Phase6Output["allocation"]["allocations"] = selected
     .map((candidate) => ({
@@ -9629,9 +9725,8 @@ async function executePhase3(jobId: string): Promise<void> {
       "profile_match",
       phase2Output.inputs.user_profile.portfolio_segment,
     );
-    for (const token of profileMatchTokens) {
-      mergeUniverseTokens(universeMap, token);
-    }
+    const matchedProfileTokens = mergeProviderUniverseTokens(universeMap, profileMatchTokens);
+    selectionRules.add(`phase3_same_coin_merged:profile_match:${matchedProfileTokens}`);
     appendJobLog(jobId, {
       phase: EXPAND_ELIGIBLE_ASSET_UNIVERSE_PHASE,
       subPhase: PHASE3_SUB_PHASES[2],
@@ -10209,9 +10304,14 @@ async function executePhase5(jobId: string): Promise<void> {
       subPhase: PHASE5_SUB_PHASES[2],
       status: "in_progress",
     });
-    const targetSelection = derivePhase5SelectionTargetForSegment(
+    const targetSelection = deriveSelectionTargetWithinLimit(
+      derivePhase5SelectionTargetForSegment(
+        phase2Output.inputs.user_profile.risk_tolerance,
+        phase2Output.inputs.user_profile.portfolio_segment,
+      ),
       phase2Output.inputs.user_profile.risk_tolerance,
-      phase2Output.inputs.user_profile.portfolio_segment,
+      portfolioConstraints,
+      PHASE5_MAX_SELECTED_STABLECOINS,
     );
     const shortlistCount = Math.min(scoredCandidates.length, Math.max(targetSelection * 4, 20));
     const shortlist = scoredCandidates.slice(0, shortlistCount);
